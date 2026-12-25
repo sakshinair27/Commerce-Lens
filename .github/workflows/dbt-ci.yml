@@ -1,0 +1,71 @@
+name: dbt CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  dbt-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: commercelens
+          POSTGRES_PASSWORD: commercelens
+          POSTGRES_DB: commercelens
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install dbt-postgres psycopg2-binary faker
+
+      - name: Generate seed data
+        run: python scripts/generate_data.py
+
+      - name: Apply raw + warehouse schema
+        run: |
+          psql postgresql://commercelens:commercelens@localhost:5432/commercelens -f sql/ddl/01_raw_schema.sql
+          psql postgresql://commercelens:commercelens@localhost:5432/commercelens -f sql/ddl/02_warehouse_schema.sql
+
+      - name: Load raw data
+        run: python scripts/load_raw.py postgresql://commercelens:commercelens@localhost:5432/commercelens
+
+      - name: dbt run
+        working-directory: dbt/commercelens
+        env:
+          DBT_PG_HOST: localhost
+          DBT_PG_USER: commercelens
+          DBT_PG_PASSWORD: commercelens
+          DBT_PG_PORT: "5432"
+          DBT_PG_DBNAME: commercelens
+          DBT_PG_SCHEMA: dbt_ci
+        run: |
+          dbt deps --profiles-dir ../../dbt_profile || true
+          dbt run --profiles-dir ../../dbt_profile
+
+      - name: dbt test
+        working-directory: dbt/commercelens
+        env:
+          DBT_PG_HOST: localhost
+          DBT_PG_USER: commercelens
+          DBT_PG_PASSWORD: commercelens
+          DBT_PG_PORT: "5432"
+          DBT_PG_DBNAME: commercelens
+          DBT_PG_SCHEMA: dbt_ci
+        run: dbt test --profiles-dir ../../dbt_profile
