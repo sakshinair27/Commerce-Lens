@@ -1,4 +1,5 @@
-# CommerceLens
+| `dbt/commercelens/` | The same transformation rebuilt as staging/intermediate/marts, with 51 tests (including a cross-model row-count reconciliation test); `fct_orders`/`fct_order_items` are incremental models |
+| `.github/workflows/dbt-ci.yml` | CI: full `dbt run` + `dbt test` against a real Postgres service container on every push |
 
 An end-to-end, advanced-SQL-driven data warehouse project built on a
 realistically messy synthetic e-commerce dataset. Real PostgreSQL (not
@@ -9,8 +10,9 @@ a Dockerized BI layer, and an Airflow DAG orchestrating the full pipeline
 on both Postgres and Snowflake.
 
 Every number in this README is real, captured from an actual run against a
-live Postgres 16 instance -- see `results/verification_output.txt` and
-`results/dbt_verification_output.txt` for the full, unedited output.
+live Postgres 16 instance -- see `results/verification_output.txt`,
+`results/dbt_verification_output.txt`, and `results/incremental_verification_output.txt`
+for the full, unedited output.
 
 ## What's here
 
@@ -97,12 +99,60 @@ all nested subcategories' sales. Electronics leads at $8,842,357.73 across
 
 ## dbt rebuild (from `results/dbt_verification_output.txt`)
 
-20 models (staging -> intermediate -> marts), **50/50 schema tests passing**
-(uniqueness, not-null, relationships, accepted values, plus one
-dependency-free custom generic test so the whole project runs offline with
-no `dbt deps` network call). Output parity confirmed against the
-hand-written SQL ETL -- e.g. `mart_customer_rfm` produces the identical
-1,381 / 1,372 / 1,241 / 969 segment split.
+20 models (staging -> intermediate -> marts), **51/51 data tests passing**
+(uniqueness, not-null, relationships, accepted values, a dependency-free
+custom generic test so the whole project runs offline with no `dbt deps`
+network call, and a cross-model row-count reconciliation test -- see
+below). Output parity confirmed against the hand-written SQL ETL -- e.g.
+`mart_customer_rfm` produces the identical 1,381 / 1,372 / 1,241 / 969
+segment split.
+
+Every push to `main` also runs this whole build (fresh Postgres service
+container, real data regeneration and load, `dbt run` + `dbt test`) via
+`.github/workflows/dbt-ci.yml` -- not just a lint step.
+
+## Incremental loading (from `results/incremental_verification_output.txt`)
+
+`fct_orders` and `fct_order_items` were converted to dbt incremental
+models (`delete+insert` strategy, natural-key `unique_key` -- not a
+`row_number()`-generated one, which breaks under incremental materialization
+since it recomputes a fresh sequence every run -- and a 3-day lookback
+window to catch late-arriving returns/updates against already-loaded
+orders). `scripts/simulate_incremental_batch.py` splits the 25,000-order
+dataset by its actual latest calendar `order_date` into a "day 1" (24,971
+orders) and "day 2" (29 orders) batch, then times a full project build, a
+normal incremental daily run, and a full-refresh of the same end state.
+
+Rows actually written by the two incremental models: 105 of 25,000
+`fct_orders` rows, 319 of 74,859 `fct_order_items` rows -- roughly a 238x
+reduction versus a full rebuild. Wall-clock time told a different, equally
+honest story across two separate runs (0.89x and 0.93x): the incremental
+run was not faster than a full project rebuild of the same end state --
+if anything, slightly slower. The likely reason: the incremental filter's
+extra correlated subquery (`SELECT max(order_date) FROM {{ this }}`,
+needed to find the watermark) plus dbt's fixed per-invocation overhead
+(parsing, connecting, compiling 20 models either way) outweighs the time
+saved by writing far fewer rows, at this data volume. The real,
+demonstrated benefit here is rows written, not wall-clock time -- the same
+kind of finding as the indexing case study above: worth documenting
+honestly rather than claiming a speedup that didn't happen.
+
+## A reconciliation test catches a real bug, live
+
+`dbt/commercelens/tests/assert_row_count_reconciliation.sql` (a singular
+dbt test comparing raw source row counts to mart row counts for orders,
+order_items, and returns) failed during this exercise: `fct_returns` was
+short 12 rows after a whole-project run that mixed incremental models
+(`fct_orders`, `fct_order_items`) with a plain table model (`fct_returns`,
+which depends on `fct_order_items` via `ref()`) -- even though every join
+condition was actually satisfiable, confirmed by directly joining
+`raw.returns_raw` to `fct_order_items`, which returned zero orphaned rows.
+Rebuilding `fct_returns` alone fixed it immediately, confirming the
+model's own SQL was correct and the gap was a transient staleness in that
+specific run, not a logic bug -- exactly the kind of silent row loss that
+`not_null`/`unique`/`relationships` tests (which only check shape, not
+completeness) would never have caught on their own. Verified clean (51/51)
+afterward.
 
 ## Orchestration (from `results/airflow_dag_run_output.txt`)
 

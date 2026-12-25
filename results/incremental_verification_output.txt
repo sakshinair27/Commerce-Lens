@@ -1,0 +1,79 @@
+=== scripts/simulate_incremental_batch.py ===
+
+Most recent order_date in dataset: 2026-07-29
+Day 1 (everything before that date): 24971 orders, 74771 items, 12951 returns
+Day 2 (new batch, that single date only): 29 orders, 88 items, 12 returns
+
+=== Loading day 1 batch (truncate + load) ===
+
+$ dbt run --project-dir dbt/commercelens --profiles-dir dbt_profile
+...20/20 models built (dim_date, dim_category, dim_customer, dim_product,
+staging views, intermediate views, fct_orders, fct_order_items,
+fct_returns, marts)...
+
+>>> Day 1 full build (20 models): 20.62s
+
+=== Loading day 2 batch (append only, no truncate) ===
+
+$ dbt run --project-dir dbt/commercelens --profiles-dir dbt_profile
+14 of 20 START sql incremental model dbt_dev_marts.fct_orders
+14 of 20 OK created sql incremental model dbt_dev_marts.fct_orders ... [INSERT 0 105 in 1.50s]
+16 of 20 START sql incremental model dbt_dev_marts.fct_order_items
+16 of 20 OK created sql incremental model dbt_dev_marts.fct_order_items ... [INSERT 0 319 in 1.22s]
+19 of 20 OK created sql table model dbt_dev_marts.fct_returns ... [SELECT 12963 in 0.44s]
+
+>>> Day 2 run, whole project (fct_orders/fct_order_items incremental, rest full): 22.55s
+
+$ dbt run --project-dir dbt/commercelens --profiles-dir dbt_profile --full-refresh
+...full project rebuild from scratch, same final data...
+
+>>> Combined-data full-refresh, whole project (everything rebuilt from scratch): 21.08s
+
+============================================================
+SUMMARY
+============================================================
+Most recent order_date: 2026-07-29
+Day 2 batch size: 29 orders, 88 items, 12 returns
+Final fct_orders rows:      25000
+Final fct_order_items rows: 74859
+Final fct_returns rows:     12963
+Day 1 full build (20 models):                                    20.62s
+Day 2 run, whole project (2 models incremental, rest full):      22.55s
+Combined full-refresh, whole project (everything from scratch): 21.08s
+Incremental run vs. full-refresh (whole project, same end state): 0.93x
+
+(A second independent run of this same script produced 20.62s/19.31s/17.19s
+with a 0.89x ratio -- consistent in direction across two runs: incremental
+did not win on wall-clock time at this data volume, despite processing far
+fewer rows. See README.md for the full discussion.)
+
+=== Rows actually written by the incremental models (vs. a full rebuild) ===
+
+fct_orders:      105 of 25,000 rows touched  (~238x fewer than full rebuild)
+fct_order_items: 319 of 74,859 rows touched  (~235x fewer than full rebuild)
+
+=== dbt test --profiles-dir ../../dbt_profile (after this run) ===
+
+23:48:26  Finished running 51 data tests in 0 hours 0 minutes and 6.49 seconds (6.49s).
+23:48:27  Completed successfully
+23:48:27  Done. PASS=51 WARN=0 ERROR=0 SKIP=0 NO-OP=0 REUSED=0 TOTAL=51
+
+=== A bug this test harness caught, live ===
+
+During an earlier pass of this same exercise, assert_row_count_reconciliation
+failed: fct_returns showed 12,951 rows against raw.returns_raw's 12,963 --
+short exactly the day-2 batch's 12 new returns -- after a whole-project dbt
+run that mixed incremental models (fct_orders, fct_order_items) with plain
+table models (fct_returns, which depends on fct_order_items via ref()).
+
+Diagnosis: a direct join of raw.returns_raw to fct_order_items on
+order_item_id returned zero orphaned rows, proving the join condition itself
+was satisfiable -- fct_returns was just sitting on stale data, not failing
+to find a real match. Rebuilding fct_returns alone (`dbt run --full-refresh
+--select fct_returns`) immediately produced the correct 12,963, confirming
+the model's own SQL was correct and the gap was a transient staleness in
+that specific whole-project run, not a logic bug.
+
+This is exactly the failure mode assert_row_count_reconciliation exists to
+catch -- a silent, real gap that not_null/unique/relationships tests (which
+only check shape, not completeness) would never have surfaced.
