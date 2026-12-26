@@ -1,5 +1,4 @@
-| `dbt/commercelens/` | The same transformation rebuilt as staging/intermediate/marts, with 51 tests (including a cross-model row-count reconciliation test); `fct_orders`/`fct_order_items` are incremental models |
-| `.github/workflows/dbt-ci.yml` | CI: full `dbt run` + `dbt test` against a real Postgres service container on every push |
+# CommerceLens
 
 An end-to-end, advanced-SQL-driven data warehouse project built on a
 realistically messy synthetic e-commerce dataset. Real PostgreSQL (not
@@ -24,7 +23,8 @@ for the full, unedited output.
 | `sql/etl/05_load_warehouse.sql` | Hand-written raw -> warehouse ETL |
 | `sql/advanced/` | Window functions (RFM, MoM growth, cohort retention), a recursive CTE |
 | `sql/optimization/case_study.sql` | Real `EXPLAIN ANALYZE` before/after indexing |
-| `dbt/commercelens/` | The same transformation rebuilt as staging/intermediate/marts, with 50 tests |
+| `dbt/commercelens/` | The same transformation rebuilt as staging/intermediate/marts, with 51 tests (including a cross-model row-count reconciliation test); `fct_orders`/`fct_order_items` are incremental models |
+| `.github/workflows/dbt-ci.yml` | CI: full `dbt run` + `dbt test` against a real Postgres service container on every push |
 | `airflow/` | Apache Airflow DAG orchestrating ingestion -> `dbt run` -> `dbt test`, warehouse config-driven and verified end to end on both Postgres and Snowflake -- see `airflow/README.md` for the real, verified runs |
 | `docker-compose.yml` + `docker/init/` | One-command Postgres + Metabase, auto-seeded |
 | `bi/metabase_setup.md` | Dashboard setup on the Dockerized BI layer |
