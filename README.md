@@ -94,8 +94,11 @@ all nested subcategories' sales. Electronics leads at $8,842,357.73 across
 
 **Query optimization case study** (`sql/optimization/case_study.sql`):
 - A highly selective single-customer order lookup (~1:5,000 selectivity)
-  went from a **Seq Scan** (2.16ms) to a **Bitmap Index Scan** (0.31ms)
-  after adding `idx_orders_customer_key` -- a real, expected win.
+  went from a **Seq Scan** to a **Bitmap Index Scan** after adding
+  `idx_orders_customer_key` -- 2.16ms to 0.31ms (~7x) at 25k orders, widening
+  to 44.5ms to 1.33ms (~33x) when the same experiment was re-run at 10x
+  volume (see "Query optimization case study at 10x scale" below) -- a
+  real win that gets stronger, not weaker, as the warehouse grows.
 - A full-table state x return-reason refund aggregate showed **no plan
   change** after indexing -- Postgres correctly kept hash joins + seq
   scans, since the query touches most of both tables at this data volume.
@@ -159,7 +162,10 @@ custom generic test so the whole project runs offline with no `dbt deps`
 network call, and a cross-model row-count reconciliation test -- see
 below). Output parity confirmed against the hand-written SQL ETL -- e.g.
 `mart_customer_rfm` produces the identical 1,381 / 1,372 / 1,241 / 969
-segment split.
+segment split. (The Airflow and Snowflake sections further down still say
+50/50 -- that's not a typo, it's the real count from when those runs were
+captured, before the reconciliation test below was added; the project's
+current test suite is 51.)
 
 Every push to `main` also runs this whole build (fresh Postgres service
 container, real data regeneration and load, `dbt run` + `dbt test`) via
