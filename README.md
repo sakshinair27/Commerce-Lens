@@ -10,8 +10,8 @@ on both Postgres and Snowflake.
 
 Every number in this README is real, captured from an actual run against a
 live Postgres 16 instance -- see `results/verification_output.txt`,
-`results/dbt_verification_output.txt`, and `results/incremental_verification_output.txt`
-for the full, unedited output.
+`results/dbt_verification_output.txt`, `results/incremental_verification_output.txt`,
+and `results/case_study_10x_output.txt` for the full, unedited output.
 
 ## What's here
 
@@ -23,6 +23,7 @@ for the full, unedited output.
 | `sql/etl/05_load_warehouse.sql` | Hand-written raw -> warehouse ETL |
 | `sql/advanced/` | Window functions (RFM, MoM growth, cohort retention), a recursive CTE |
 | `sql/optimization/case_study.sql` | Real `EXPLAIN ANALYZE` before/after indexing |
+| `sql/optimization/case_study_10x.sql` | The same two experiments re-run at 10x volume (250k orders) -- see below |
 | `dbt/commercelens/` | The same transformation rebuilt as staging/intermediate/marts, with 51 tests (including a cross-model row-count reconciliation test); `fct_orders`/`fct_order_items` are incremental models |
 | `.github/workflows/dbt-ci.yml` | CI: full `dbt run` + `dbt test` against a real Postgres service container on every push |
 | `airflow/` | Apache Airflow DAG orchestrating ingestion -> `dbt run` -> `dbt test`, warehouse config-driven and verified end to end on both Postgres and Snowflake -- see `airflow/README.md` for the real, verified runs |
@@ -41,6 +42,11 @@ casing, and a realistic order-status distribution. Actual generated volume:
 categories=24  customers=5,025 (5,000 unique after dedup)  products=500
 orders=25,000  order_items=74,859  returns=12,963
 ```
+
+`generate_data.py` also takes an optional `--orders` flag (default
+25,000) to generate a larger dataset on demand -- used to produce the
+250,000-order dataset for the 10x case study below, without changing the
+canonical dataset Docker's init script loads by default.
 
 ## Quickstart
 
@@ -96,6 +102,54 @@ all nested subcategories' sales. Electronics leads at $8,842,357.73 across
   Documented honestly rather than cherry-picked, because knowing *when
   indexing doesn't help* is as much the point of the exercise as knowing
   when it does.
+
+## Scaling the case study to 10x surfaces a real ETL bug
+
+Scaling the dataset to 250,000 orders (10x) to re-run the case study below
+surfaced a latent bug in `sql/etl/05_load_warehouse.sql`: the
+`total_amount` backfill `UPDATE` joins against a `GROUP BY` subquery over
+the just-bulk-loaded `fact_order_items` table, but the ETL never ran
+`ANALYZE` on it first. At 25k scale this was invisible -- even a
+misestimated plan finishes in well under a second at that size. At 250k
+rows, Postgres badly underestimated the subquery's cardinality (it
+expected ~200 groups when there's actually one per order) and chose a
+nested-loop join instead of a hash join, which hadn't finished after 23+
+minutes before being cancelled. Adding `ANALYZE warehouse.fact_order_items;`
+and `ANALYZE warehouse.fact_orders;` immediately after the bulk load fixed
+the scan-level row estimate, though Postgres's sampling-based `n_distinct`
+estimator still underestimates the true number of distinct `order_key`
+values in a table this large (a documented PostgreSQL limitation) -- the
+join still isn't a true hash join as a result, but with accurate stats and
+warm caches it now completes in a few minutes instead of not finishing at
+all. This fix is permanent in the main ETL script, not 10x-only, since
+`ANALYZE` after a bulk load is correct at any data volume -- it was a bug
+latent in the pipeline from the start, just never visible before.
+
+## Query optimization case study at 10x scale (from `results/case_study_10x_output.txt`)
+
+Re-ran the same two `EXPLAIN ANALYZE` experiments from
+`sql/optimization/case_study.sql` (`sql/optimization/case_study_10x.sql`)
+against a freshly loaded, un-indexed warehouse at 10x the original volume
+(25,000 orders / 74,859 items / 12,963 returns -> 250,000 orders / 749,213
+items / 129,156 returns).
+
+**Refund aggregate (state x return_reason)**: the plan is *identical*
+before and after indexing at this scale too -- still Hash Joins and
+Parallel Seq Scans in both runs -- confirming the original 25k-scale
+finding holds as the data grows: this query touches too much of both
+tables for indexes to help, at either volume. (Execution time did drop
+from 922ms to 403ms between the two runs, but since the plan itself never
+changed, that's page-cache warming between two back-to-back runs on the
+same data, not indexing -- worth being honest about rather than crediting
+the index for something it didn't do.)
+
+**Point lookup (one customer's order history)**: scale makes this case
+*stronger*, not weaker. At 25k scale, indexing took this from 2.16ms to
+0.31ms (~7x). At 250k scale, it went from 44.5ms (sequential scan,
+filtering out ~250,000 rows to find 58) to 1.33ms (bitmap index scan) --
+roughly **33x**. This matches the theory exactly: a sequential scan's cost
+grows with table size while an index lookup's cost for a fixed-size result
+stays roughly flat, so the gap between them widens as the warehouse grows.
 
 ## dbt rebuild (from `results/dbt_verification_output.txt`)
 

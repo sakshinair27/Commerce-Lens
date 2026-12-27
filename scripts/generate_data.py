@@ -24,8 +24,9 @@ random.seed(42)
 OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 os.makedirs(OUT_DIR, exist_ok=True)
 
+import argparse
+
 N_CUSTOMERS = 5000
-N_ORDERS = 25000
 N_RETURN_RATE = 0.08  # ~8% of order items get returned
 
 STATES = ["NY", "CA", "TX", "FL", "IL", "WA", "MA", "CO", "GA", "NC"]
@@ -179,11 +180,16 @@ def write_csv(path, rows, fieldnames):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--orders", type=int, default=25000,
+                         help="Number of orders to generate (default 25000, the canonical dataset size)")
+    args = parser.parse_args()
+
     categories, id_map = gen_categories()
     category_ids = [c["category_id"] for c in categories]
     customers = gen_customers(N_CUSTOMERS)
     products = gen_products(category_ids)
-    orders, items, returns = gen_orders_and_items(customers, products, N_ORDERS)
+    orders, items, returns = gen_orders_and_items(customers, products, args.orders)
 
     write_csv(f"{OUT_DIR}/categories.csv", categories, ["category_id", "category_name", "parent_category_id"])
     write_csv(f"{OUT_DIR}/customers.csv", customers, list(customers[0].keys()))

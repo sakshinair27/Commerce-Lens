@@ -87,6 +87,16 @@ JOIN warehouse.fact_orders fo ON fo.order_id = oi.order_id
 JOIN warehouse.dim_product dp ON dp.product_id = oi.product_id;
 
 -- fact_returns: must load BEFORE the total_amount backfill UPDATE below --
+-- Fresh stats on the just-bulk-loaded fact_order_items are required before
+-- anything joins/groups on it below -- without this, the planner badly
+-- underestimates its cardinality (seen directly: at 250k scale it estimated
+-- ~200 groups for order_key when there are actually 250,000), which makes it
+-- choose a nested-loop join for the total_amount backfill UPDATE below
+-- instead of a hash join -- catastrophically slow at this volume, though
+-- fast enough not to notice at 25k scale. This bug was latent in the ETL
+-- from the start; scaling to 10x surfaced it for the first time.
+ANALYZE warehouse.fact_order_items;
+ANALYZE warehouse.fact_orders;
 -- trg_return_requires_record fires BEFORE UPDATE on fact_orders and requires
 -- any order already marked 'returned' to have a matching fact_returns row.
 -- Loading returns first (while fact_orders is still only being INSERTed,
